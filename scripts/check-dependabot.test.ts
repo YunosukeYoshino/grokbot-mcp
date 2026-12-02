@@ -42,6 +42,58 @@ updates:
 `);
     expect(updates).toEqual([{ ecosystem: "npm", directories: ["/apps/a", "/apps/b"] }]);
   });
+
+  test("reads update items indented four spaces under updates", () => {
+    const updates = parseDependabotUpdates(`
+version: 2
+updates:
+    - package-ecosystem: npm
+      directory: /
+      labels:
+          - dependencies
+    - package-ecosystem: cargo
+      directory: /rust
+`);
+    expect(updates).toEqual([
+      { ecosystem: "npm", directories: ["/"] },
+      { ecosystem: "cargo", directories: ["/rust"] },
+    ]);
+  });
+
+  test("reads directory when it is the first key of an item", () => {
+    const updates = parseDependabotUpdates(`
+version: 2
+updates:
+  - directory: /web
+    package-ecosystem: npm
+`);
+    expect(updates).toEqual([{ ecosystem: "npm", directories: ["/web"] }]);
+  });
+
+  test("drops trailing comments from directory but keeps a quoted hash", () => {
+    const updates = parseDependabotUpdates(`
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: / # root
+  - package-ecosystem: npm
+    directory: "/a#b"
+`);
+    expect(updates).toEqual([
+      { ecosystem: "npm", directories: ["/"] },
+      { ecosystem: "npm", directories: ["/a#b"] },
+    ]);
+  });
+
+  test("reads an inline directories array", () => {
+    const updates = parseDependabotUpdates(`
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/apps/a", /apps/b]
+`);
+    expect(updates).toEqual([{ ecosystem: "npm", directories: ["/apps/a", "/apps/b"] }]);
+  });
 });
 
 describe("checkDependabot", () => {
@@ -139,6 +191,15 @@ updates:
     expect(checkDependabot(root, read(root))).toEqual([]);
   });
 
+  test("fails the four-space indented npm item when bun.lock is the only lockfile", () => {
+    const root = tree({
+      "package.json": "{}\n",
+      "bun.lock": "{}\n",
+      ".github/dependabot.yml": "version: 2\nupdates:\n    - package-ecosystem: npm\n      directory: /\n",
+    });
+    expect(runCheck(root, join(root, ".github", "dependabot.yml")).status).toBe(1);
+  });
+
   test("passes cargo when Cargo.toml is in the directory", () => {
     const root = tree({
       "rust/Cargo.toml": "[package]\nname = \"demo\"\n",
@@ -172,6 +233,13 @@ updates:
     const live = readFileSync(join(repoRoot, ".github", "dependabot.yml"), "utf8");
     const fixed = live.replace("package-ecosystem: npm", "package-ecosystem: bun");
     expect(checkDependabot(repoRoot, fixed)).toEqual([]);
+  });
+
+  test("cli exits 1 with a message when the config is not valid YAML", () => {
+    const root = tree({ ".github/dependabot.yml": "updates: [\n" });
+    const result = runCheck(root, join(root, ".github", "dependabot.yml"));
+    expect(result.status).toBe(1);
+    expect(result.output).toStartWith("dependabot config check failed\ninvalid YAML in ");
   });
 
   test("cli exits 1 for the npm plus bun.lock tree and 0 for the corrected tree", () => {

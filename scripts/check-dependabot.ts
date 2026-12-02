@@ -73,65 +73,23 @@ const MANIFESTS: Record<string, ManifestRule> = {
 };
 
 export function parseDependabotUpdates(yaml: string): DependabotUpdate[] {
-  const updates: DependabotUpdate[] = [];
-  let inUpdates = false;
-  let updatesIndent = 0;
-  let itemIndent: number | null = null;
-  let current: DependabotUpdate | null = null;
-  let listIndent: number | null = null;
+  const config: unknown = Bun.YAML.parse(yaml);
+  if (!isRecord(config) || !Array.isArray(config.updates)) return [];
+  return config.updates.filter(isRecord).flatMap((item) => {
+    const ecosystem = item["package-ecosystem"];
+    if (typeof ecosystem !== "string" || ecosystem === "") return [];
+    return [{ ecosystem, directories: [...stringList(item.directory), ...stringList(item.directories)] }];
+  });
+}
 
-  for (const raw of yaml.split(/\r?\n/)) {
-    const line = raw.replace(/\t/g, "  ");
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const indent = line.match(/^ */)?.[0].length ?? 0;
+function stringList(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.filter((entry): entry is string => typeof entry === "string");
+  return [];
+}
 
-    if (!inUpdates) {
-      if (trimmed === "updates:" || trimmed.startsWith("updates:")) {
-        inUpdates = true;
-        updatesIndent = indent;
-      }
-      continue;
-    }
-
-    if (indent <= updatesIndent && !trimmed.startsWith("- ")) {
-      inUpdates = false;
-      current = null;
-      listIndent = null;
-      continue;
-    }
-
-    if (listIndent !== null && indent > listIndent && trimmed.startsWith("- ")) {
-      current?.directories.push(unquote(trimmed.slice(2).trim()));
-      continue;
-    }
-    listIndent = null;
-
-    if (trimmed.startsWith("- ")) {
-      const newItem = itemIndent === null ? indent >= updatesIndent && indent <= updatesIndent + 2 : indent === itemIndent;
-      if (newItem) {
-        itemIndent = indent;
-        current = { ecosystem: "", directories: [] };
-        updates.push(current);
-        const body = trimmed.slice(2).trim();
-        if (body.startsWith("package-ecosystem:")) {
-          current.ecosystem = unquote(body.slice("package-ecosystem:".length).trim());
-        }
-        continue;
-      }
-    }
-
-    if (!current) continue;
-    if (trimmed.startsWith("package-ecosystem:")) {
-      current.ecosystem = unquote(trimmed.slice("package-ecosystem:".length).trim());
-    } else if (trimmed.startsWith("directory:")) {
-      current.directories.push(unquote(trimmed.slice("directory:".length).trim()));
-    } else if (trimmed === "directories:" || trimmed.startsWith("directories:")) {
-      listIndent = indent;
-    }
-  }
-
-  return updates.filter((update) => update.ecosystem !== "");
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function checkDependabot(root: string, yaml: string): Finding[] {
@@ -154,7 +112,13 @@ export function runCheck(root: string, configPath: string): { status: number; ou
       ]),
     };
   }
-  const findings = checkDependabot(root, readFileSync(configPath, "utf8"));
+  let findings: Finding[];
+  try {
+    findings = checkDependabot(root, readFileSync(configPath, "utf8"));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return { status: 1, output: `dependabot config check failed\ninvalid YAML in ${configPath}: ${error.message}\n` };
+  }
   return { status: findings.length === 0 ? 0 : 1, output: report(findings) };
 }
 
@@ -260,14 +224,6 @@ function isFile(path: string): boolean {
 
 function isDir(path: string): boolean {
   return existsSync(path) && statSync(path).isDirectory();
-}
-
-function unquote(value: string): string {
-  if (value.length >= 2) {
-    const quote = value[0];
-    if ((quote === '"' || quote === "'") && value.endsWith(quote)) return value.slice(1, -1);
-  }
-  return value;
 }
 
 function finding(directory: string, ecosystem: string, rule: FindingRule, detail: string): Finding {
