@@ -228,7 +228,7 @@ updates:
 
   test("fails a directories glob that matches no directory", () => {
     const root = tree({
-      "apps/readme.txt": "no app directories\n",
+      "readme.txt": "no apps directory\n",
       ".github/dependabot.yml": `
 version: 2
 updates:
@@ -277,7 +277,7 @@ updates:
   - package-ecosystem: npm
     directories:
       - "/apps/*"
-      - "/packages/**"
+      - "/packages/**/*"
 `,
     });
     expect(checkDependabot(root, read(root))).toEqual([]);
@@ -392,6 +392,45 @@ updates:
         rule: "missing-manifest",
         detail: "no .yml or .yaml file in the directory",
       },
+    ]);
+  });
+
+  test("treats a trailing ** like * as Ruby Dir.glob does", () => {
+    const root = tree({
+      "packages/x/y/package.json": "{}\n",
+      "packages/x/y/package-lock.json": "{}\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/packages/**"]
+`,
+    });
+    expect(checkDependabot(root, read(root))).toEqual([
+      {
+        directory: "/packages/**",
+        ecosystem: "npm",
+        rule: "missing-manifest",
+        detail: "no directory matching the pattern has a manifest for package-ecosystem npm",
+      },
+    ]);
+  });
+
+  test("includes the parent directory when * matches . as with FNM_DOTMATCH", () => {
+    const root = tree({
+      "package.json": "{}\n",
+      "bun.lock": "{}\n",
+      "web/package.json": "{}\n",
+      "web/package-lock.json": "{}\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/*"]
+`,
+    });
+    expect(checkDependabot(root, read(root)).map((item) => [item.directory, item.rule])).toEqual([
+      ["/", "lockfile-mismatch"],
     ]);
   });
 
