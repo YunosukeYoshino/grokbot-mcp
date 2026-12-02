@@ -97,7 +97,17 @@ export function checkDependabot(root: string, yaml: string): Finding[] {
   for (const update of parseDependabotUpdates(yaml)) {
     const directories = update.directories.length > 0 ? update.directories : [""];
     for (const directory of directories) {
-      findings.push(...checkUpdateDirectory(root, update.ecosystem, directory));
+      if (!directory.includes("*")) {
+        findings.push(...checkUpdateDirectory(root, update.ecosystem, directory));
+        continue;
+      }
+      const matches = expandDirectoryGlob(root, directory);
+      if (matches.length === 0) {
+        findings.push(finding(directory, update.ecosystem, "missing-manifest", "no directory matches the pattern"));
+      }
+      for (const match of matches) {
+        findings.push(...checkUpdateDirectory(root, update.ecosystem, match));
+      }
     }
   }
   return findings;
@@ -120,6 +130,15 @@ export function runCheck(root: string, configPath: string): { status: number; ou
     return { status: 1, output: `dependabot config check failed\ninvalid YAML in ${configPath}: ${error.message}\n` };
   }
   return { status: findings.length === 0 ? 0 : 1, output: report(findings) };
+}
+
+function expandDirectoryGlob(root: string, pattern: string): string[] {
+  const relative = pattern.trim().replace(/^\/+/, "");
+  if (relative.split("/").some((part) => part === "..")) return [];
+  return [...new Bun.Glob(relative).scanSync({ cwd: root, onlyFiles: false })]
+    .filter((match) => isDir(join(root, match)))
+    .sort()
+    .map((match) => `/${match}`);
 }
 
 function checkUpdateDirectory(root: string, ecosystem: string, directory: string): Finding[] {

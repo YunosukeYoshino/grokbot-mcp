@@ -200,6 +200,52 @@ updates:
     expect(runCheck(root, join(root, ".github", "dependabot.yml")).status).toBe(1);
   });
 
+  test("expands a directories glob and checks each matched directory", () => {
+    const root = tree({
+      "apps/a/package.json": "{}\n",
+      "apps/a/package-lock.json": "{}\n",
+      "apps/b/package.json": "{}\n",
+      "apps/b/bun.lock": "{}\n",
+      "apps/readme.txt": "not a directory\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories:
+      - "/apps/*"
+`,
+    });
+    expect(checkDependabot(root, read(root))).toEqual([
+      {
+        directory: "/apps/b",
+        ecosystem: "npm",
+        rule: "lockfile-mismatch",
+        detail:
+          "bun.lock is present but package-ecosystem is npm, and no package-lock.json, yarn.lock, or pnpm-lock.yaml is present",
+      },
+    ]);
+  });
+
+  test("fails a directories glob that matches no directory", () => {
+    const root = tree({
+      "apps/readme.txt": "no app directories\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/apps/*"]
+`,
+    });
+    expect(checkDependabot(root, read(root))).toEqual([
+      {
+        directory: "/apps/*",
+        ecosystem: "npm",
+        rule: "missing-manifest",
+        detail: "no directory matches the pattern",
+      },
+    ]);
+  });
+
   test("passes cargo when Cargo.toml is in the directory", () => {
     const root = tree({
       "rust/Cargo.toml": "[package]\nname = \"demo\"\n",
