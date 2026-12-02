@@ -452,6 +452,29 @@ updates:
     ]);
   });
 
+  test("matches only the parent for **/. as Ruby Dir.glob does", () => {
+    const root = tree({
+      "apps/a/package.json": "{}\n",
+      "apps/a/package-lock.json": "{}\n",
+      "apps/a/deep/package.json": "{}\n",
+      "apps/a/deep/bun.lock": "{}\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/apps/**/."]
+`,
+    });
+    expect(checkDependabot(root, read(root))).toEqual([
+      {
+        directory: "/apps/**/.",
+        ecosystem: "npm",
+        rule: "missing-manifest",
+        detail: "no directory matching the pattern has a manifest for package-ecosystem npm",
+      },
+    ]);
+  });
+
   test("expands brace alternatives inside a directories glob", () => {
     const root = tree({
       "apps/a/web/package.json": "{}\n",

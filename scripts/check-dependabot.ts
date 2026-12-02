@@ -144,19 +144,21 @@ function expandDirectoryGlob(root: string, pattern: string): string[] {
   const segments = pattern
     .trim()
     .split("/")
-    .filter((segment) => segment !== "" && segment !== ".");
+    .filter((segment) => segment !== "");
   if (segments.includes("..")) return [];
-  const matches = segments.reduce(
-    (dirs, segment, index) =>
-      segment === "**" && index < segments.length - 1
-        ? dirs.flatMap((dir) => selfAndDescendants(root, dir))
-        : dirs.flatMap((dir) => matchSegment(root, dir, segment === "**" ? "*" : segment)),
-    [""],
-  );
+  const matches = segments.reduce((dirs, segment, index) => {
+    const next = segments[index + 1];
+    if (segment !== "**" || next === undefined) {
+      return dirs.flatMap((dir) => matchSegment(root, dir, segment === "**" ? "*" : segment));
+    }
+    if (next === ".") return dirs;
+    return dirs.flatMap((dir) => selfAndDescendants(root, dir));
+  }, [""]);
   return [...new Set(matches)].sort().map((match) => `/${match}`);
 }
 
 function matchSegment(root: string, dir: string, segment: string): string[] {
+  if (segment === ".") return [dir];
   if (!/[*?[{]/.test(segment)) return isRealDirectory(join(root, dir, segment)) ? [join(dir, segment)] : [];
   const glob = new Bun.Glob(segment);
   return [".", ...childDirectories(root, dir)]
