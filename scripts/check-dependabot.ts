@@ -1,8 +1,15 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const NPM_LOCKS = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"] as const;
 const BUN_LOCKS = ["bun.lock", "bun.lockb"] as const;
+const GITHUB_ACTIONS_ROOT_FILES = [
+  ".github/workflows/*.yml",
+  ".github/workflows/*.yaml",
+  "action.yml",
+  "action.yaml",
+] as const;
+const GITHUB_ACTIONS_DIRECTORY_FILES = ["*.yml", "*.yaml"] as const;
 
 type FindingRule = "missing-manifest" | "lockfile-mismatch";
 
@@ -15,134 +22,103 @@ export type Finding = {
 
 export type DependabotUpdate = {
   ecosystem: string;
+  directory: string | null;
   directories: string[];
 };
 
-type ManifestRule = {
-  files: readonly string[];
-  scan?: (name: string) => boolean;
-};
-
-const MANIFESTS: Record<string, ManifestRule> = {
-  apm: { files: ["apm.yml", "apm.lock.yaml"] },
-  bazel: { files: ["MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel"] },
-  bundler: { files: ["Gemfile", "Gemfile.lock"] },
-  cargo: { files: ["Cargo.toml", "Cargo.lock"] },
-  composer: { files: ["composer.json", "composer.lock"] },
-  conda: { files: ["environment.yml", "environment.yaml"] },
-  deno: { files: ["deno.json", "deno.jsonc", "deno.lock"] },
-  devcontainers: { files: ["devcontainer.json", ".devcontainer/devcontainer.json", ".devcontainer.json"] },
-  docker: {
-    files: ["Dockerfile", "dockerfile"],
-    scan: (name) => name.startsWith("Dockerfile.") || name.endsWith(".dockerfile"),
-  },
-  "docker-compose": { files: ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"] },
-  "dotnet-sdk": { files: ["global.json"] },
-  elm: { files: ["elm.json"] },
-  gitsubmodule: { files: [".gitmodules"] },
-  gomod: { files: ["go.mod", "go.sum"] },
-  gradle: { files: ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle/libs.versions.toml"] },
-  helm: { files: ["Chart.yaml", "Chart.yml"] },
-  julia: { files: ["Project.toml", "Manifest.toml"] },
-  maven: { files: ["pom.xml"] },
-  mix: { files: ["mix.exs", "mix.lock"] },
-  nix: { files: ["flake.nix", "flake.lock"] },
-  nuget: {
-    files: ["packages.config", "nuget.config", "Directory.Packages.props"],
-    scan: (name) => name.endsWith(".csproj") || name.endsWith(".fsproj") || name.endsWith(".vbproj"),
-  },
-  opentofu: {
-    files: ["terragrunt.hcl"],
-    scan: (name) => name.endsWith(".tf") || name.endsWith(".tofu"),
-  },
-  pip: {
-    files: ["pyproject.toml", "Pipfile", "Pipfile.lock", "poetry.lock", "setup.py", "setup.cfg"],
-    scan: (name) => name.endsWith(".txt"),
-  },
-  "pre-commit": { files: [".pre-commit-config.yaml"] },
-  pub: { files: ["pubspec.yaml", "pubspec.lock"] },
-  "rust-toolchain": { files: ["rust-toolchain", "rust-toolchain.toml"] },
-  sbt: { files: ["build.sbt"] },
-  swift: { files: ["Package.swift", "Package.resolved"] },
-  terraform: {
-    files: ["terragrunt.hcl"],
-    scan: (name) => name.endsWith(".tf"),
-  },
-  uv: { files: ["uv.lock", "pyproject.toml"] },
-  vcpkg: { files: ["vcpkg.json"] },
+const MANIFESTS: Record<string, readonly string[]> = {
+  apm: ["apm.yml", "apm.lock.yaml"],
+  bazel: ["MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel"],
+  bundler: ["Gemfile", "Gemfile.lock"],
+  cargo: ["Cargo.toml", "Cargo.lock"],
+  composer: ["composer.json", "composer.lock"],
+  conda: ["environment.yml", "environment.yaml"],
+  deno: ["deno.json", "deno.jsonc", "deno.lock"],
+  devcontainers: [
+    "devcontainer.json",
+    ".devcontainer.json",
+    ".devcontainer/devcontainer.json",
+    ".devcontainer/*/devcontainer.json",
+  ],
+  docker: ["Dockerfile", "dockerfile", "Dockerfile.*", "*.dockerfile"],
+  "docker-compose": ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"],
+  "dotnet-sdk": ["global.json"],
+  elm: ["elm.json"],
+  gitsubmodule: [".gitmodules"],
+  gomod: ["go.mod", "go.sum"],
+  gradle: ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle/libs.versions.toml"],
+  helm: ["Chart.yaml", "Chart.yml"],
+  julia: ["Project.toml", "Manifest.toml"],
+  maven: ["pom.xml"],
+  mix: ["mix.exs", "mix.lock"],
+  nix: ["flake.nix", "flake.lock"],
+  nuget: ["packages.config", "nuget.config", "Directory.Packages.props", "*.csproj", "*.fsproj", "*.vbproj"],
+  opentofu: ["terragrunt.hcl", "*.tf", "*.tofu"],
+  pip: ["pyproject.toml", "Pipfile", "Pipfile.lock", "poetry.lock", "setup.py", "setup.cfg", "*.txt"],
+  "pre-commit": [".pre-commit-config.yaml"],
+  pub: ["pubspec.yaml", "pubspec.lock"],
+  "rust-toolchain": ["rust-toolchain", "rust-toolchain.toml"],
+  sbt: ["build.sbt"],
+  swift: ["Package.swift", "Package.resolved"],
+  terraform: ["terragrunt.hcl", "*.tf"],
+  uv: ["uv.lock", "pyproject.toml"],
+  vcpkg: ["vcpkg.json"],
 };
 
 export function parseDependabotUpdates(yaml: string): DependabotUpdate[] {
-  const updates: DependabotUpdate[] = [];
-  let inUpdates = false;
-  let updatesIndent = 0;
-  let itemIndent: number | null = null;
-  let current: DependabotUpdate | null = null;
-  let listIndent: number | null = null;
+  const config: unknown = Bun.YAML.parse(yaml);
+  if (!isRecord(config) || !Array.isArray(config.updates)) return [];
+  return config.updates.filter(isRecord).flatMap((item) => {
+    const ecosystem = item["package-ecosystem"];
+    if (typeof ecosystem !== "string" || ecosystem === "") return [];
+    const directory = typeof item.directory === "string" ? item.directory : null;
+    return [{ ecosystem, directory, directories: stringList(item.directories) }];
+  });
+}
 
-  for (const raw of yaml.split(/\r?\n/)) {
-    const line = raw.replace(/\t/g, "  ");
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const indent = line.match(/^ */)?.[0].length ?? 0;
+function stringList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((entry): entry is string => typeof entry === "string");
+  return [];
+}
 
-    if (!inUpdates) {
-      if (trimmed === "updates:" || trimmed.startsWith("updates:")) {
-        inUpdates = true;
-        updatesIndent = indent;
-      }
-      continue;
-    }
-
-    if (indent <= updatesIndent && !trimmed.startsWith("- ")) {
-      inUpdates = false;
-      current = null;
-      listIndent = null;
-      continue;
-    }
-
-    if (listIndent !== null && indent > listIndent && trimmed.startsWith("- ")) {
-      current?.directories.push(unquote(trimmed.slice(2).trim()));
-      continue;
-    }
-    listIndent = null;
-
-    if (trimmed.startsWith("- ")) {
-      const newItem = itemIndent === null ? indent >= updatesIndent && indent <= updatesIndent + 2 : indent === itemIndent;
-      if (newItem) {
-        itemIndent = indent;
-        current = { ecosystem: "", directories: [] };
-        updates.push(current);
-        const body = trimmed.slice(2).trim();
-        if (body.startsWith("package-ecosystem:")) {
-          current.ecosystem = unquote(body.slice("package-ecosystem:".length).trim());
-        }
-        continue;
-      }
-    }
-
-    if (!current) continue;
-    if (trimmed.startsWith("package-ecosystem:")) {
-      current.ecosystem = unquote(trimmed.slice("package-ecosystem:".length).trim());
-    } else if (trimmed.startsWith("directory:")) {
-      current.directories.push(unquote(trimmed.slice("directory:".length).trim()));
-    } else if (trimmed === "directories:" || trimmed.startsWith("directories:")) {
-      listIndent = indent;
-    }
-  }
-
-  return updates.filter((update) => update.ecosystem !== "");
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function checkDependabot(root: string, yaml: string): Finding[] {
-  const findings: Finding[] = [];
-  for (const update of parseDependabotUpdates(yaml)) {
-    const directories = update.directories.length > 0 ? update.directories : [""];
-    for (const directory of directories) {
-      findings.push(...checkUpdateDirectory(root, update.ecosystem, directory));
-    }
+  return parseDependabotUpdates(yaml).flatMap((update) => {
+    if (update.directories.length === 0) return checkUpdateDirectory(root, update.ecosystem, update.directory ?? "");
+    return update.directories.flatMap((entry) =>
+      isGlob(entry)
+        ? checkDirectoryGlob(root, update.ecosystem, entry)
+        : checkUpdateDirectory(root, update.ecosystem, entry),
+    );
+  });
+}
+
+function isGlob(directory: string): boolean {
+  return directory.includes("*") || directory.includes("?") || (directory.includes("[") && directory.includes("]"));
+}
+
+function checkDirectoryGlob(root: string, ecosystem: string, pattern: string): Finding[] {
+  const matches = expandDirectoryGlob(root, pattern);
+  if (matches.length === 0) {
+    return [finding(pattern, ecosystem, "missing-manifest", "no directory matches the pattern")];
   }
-  return findings;
+  const results = matches.map((match) => checkUpdateDirectory(root, ecosystem, match));
+  const mismatches = results.flat().filter((item) => item.rule === "lockfile-mismatch");
+  if (results.every((result) => result.some((item) => item.rule === "missing-manifest"))) {
+    return [
+      finding(
+        pattern,
+        ecosystem,
+        "missing-manifest",
+        `no directory matching the pattern has a manifest for package-ecosystem ${ecosystem}`,
+      ),
+      ...mismatches,
+    ];
+  }
+  return mismatches;
 }
 
 export function runCheck(root: string, configPath: string): { status: number; output: string } {
@@ -154,8 +130,54 @@ export function runCheck(root: string, configPath: string): { status: number; ou
       ]),
     };
   }
-  const findings = checkDependabot(root, readFileSync(configPath, "utf8"));
+  let findings: Finding[];
+  try {
+    findings = checkDependabot(root, readFileSync(configPath, "utf8"));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return { status: 1, output: `dependabot config check failed\ninvalid YAML in ${configPath}: ${error.message}\n` };
+  }
   return { status: findings.length === 0 ? 0 : 1, output: report(findings) };
+}
+
+function expandDirectoryGlob(root: string, pattern: string): string[] {
+  const segments = pattern
+    .trim()
+    .split("/")
+    .filter((segment) => segment !== "");
+  if (segments.includes("..")) return [];
+  const matches = segments.reduce((dirs, segment, index) => {
+    const next = segments[index + 1];
+    if (segment !== "**" || next === undefined) {
+      return dirs.flatMap((dir) => matchSegment(root, dir, segment === "**" ? "*" : segment));
+    }
+    if (next === ".") return dirs;
+    return dirs.flatMap((dir) => selfAndDescendants(root, dir));
+  }, [""]);
+  return [...new Set(matches)].sort().map((match) => `/${match}`);
+}
+
+function matchSegment(root: string, dir: string, segment: string): string[] {
+  if (segment === ".") return [dir];
+  if (!/[*?[{]/.test(segment)) return isRealDirectory(join(root, dir, segment)) ? [join(dir, segment)] : [];
+  const glob = new Bun.Glob(segment);
+  return [".", ...childDirectories(root, dir)]
+    .filter((name) => glob.match(name))
+    .map((name) => (name === "." ? dir : join(dir, name)));
+}
+
+function isRealDirectory(path: string): boolean {
+  return existsSync(path) && lstatSync(path).isDirectory();
+}
+
+function selfAndDescendants(root: string, dir: string): string[] {
+  return [dir, ...childDirectories(root, dir).flatMap((name) => selfAndDescendants(root, join(dir, name)))];
+}
+
+function childDirectories(root: string, dir: string): string[] {
+  return readdirSync(join(root, dir), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
 }
 
 function checkUpdateDirectory(root: string, ecosystem: string, directory: string): Finding[] {
@@ -168,12 +190,14 @@ function checkUpdateDirectory(root: string, ecosystem: string, directory: string
   }
   if (ecosystem === "npm") return checkNpm(dir, directory);
   if (ecosystem === "bun") return checkBun(dir, directory);
-  if (ecosystem === "github-actions") return checkGithubActions(dir, directory);
-  const rule = MANIFESTS[ecosystem];
-  if (!rule) {
+  if (ecosystem === "github-actions") {
+    return dir === root ? checkGithubActionsRoot(dir, directory) : checkGithubActionsDirectory(dir, directory);
+  }
+  const patterns = MANIFESTS[ecosystem];
+  if (!patterns) {
     return [finding(directory, ecosystem, "missing-manifest", `no manifest rule for package-ecosystem ${ecosystem}`)];
   }
-  if (!ruleMatches(dir, rule)) {
+  if (!hasAnyFile(dir, patterns)) {
     return [finding(directory, ecosystem, "missing-manifest", `no manifest for package-ecosystem ${ecosystem}`)];
   }
   return [];
@@ -222,19 +246,25 @@ function checkBun(dir: string, directory: string): Finding[] {
   return [finding(directory, "bun", "missing-manifest", "no bun.lock")];
 }
 
-function checkGithubActions(dir: string, directory: string): Finding[] {
-  const names = listNames(join(dir, ".github", "workflows"));
-  const workflows = names.filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"));
-  if (workflows.length === 0) {
-    return [finding(directory, "github-actions", "missing-manifest", "no workflow file under .github/workflows")];
-  }
-  return [];
+function checkGithubActionsRoot(dir: string, directory: string): Finding[] {
+  if (hasAnyFile(dir, GITHUB_ACTIONS_ROOT_FILES)) return [];
+  return [
+    finding(
+      directory,
+      "github-actions",
+      "missing-manifest",
+      "no workflow file under .github/workflows and no action.yml or action.yaml",
+    ),
+  ];
 }
 
-function ruleMatches(dir: string, rule: ManifestRule): boolean {
-  if (rule.files.some((file) => isFile(join(dir, file)))) return true;
-  if (!rule.scan) return false;
-  return listNames(dir).some(rule.scan);
+function checkGithubActionsDirectory(dir: string, directory: string): Finding[] {
+  if (hasAnyFile(dir, GITHUB_ACTIONS_DIRECTORY_FILES)) return [];
+  return [finding(directory, "github-actions", "missing-manifest", "no .yml or .yaml file in the directory")];
+}
+
+function hasAnyFile(dir: string, patterns: readonly string[]): boolean {
+  return patterns.some((pattern) => !new Bun.Glob(pattern).scanSync({ cwd: dir, dot: true }).next().done);
 }
 
 function present(dir: string, names: readonly string[]): string[] {
@@ -249,25 +279,12 @@ function directoryPath(root: string, directory: string): string | null {
   return join(root, relative);
 }
 
-function listNames(path: string): string[] {
-  if (!isDir(path)) return [];
-  return readdirSync(path);
-}
-
 function isFile(path: string): boolean {
   return existsSync(path) && statSync(path).isFile();
 }
 
 function isDir(path: string): boolean {
   return existsSync(path) && statSync(path).isDirectory();
-}
-
-function unquote(value: string): string {
-  if (value.length >= 2) {
-    const quote = value[0];
-    if ((quote === '"' || quote === "'") && value.endsWith(quote)) return value.slice(1, -1);
-  }
-  return value;
 }
 
 function finding(directory: string, ecosystem: string, rule: FindingRule, detail: string): Finding {
