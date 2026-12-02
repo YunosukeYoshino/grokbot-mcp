@@ -1,8 +1,9 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const NPM_LOCKS = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"] as const;
 const BUN_LOCKS = ["bun.lock", "bun.lockb"] as const;
+const GITHUB_ACTIONS_FILES = [".github/workflows/*.yml", ".github/workflows/*.yaml", "action.yml", "action.yaml"] as const;
 
 type FindingRule = "missing-manifest" | "lockfile-mismatch";
 
@@ -18,58 +19,43 @@ export type DependabotUpdate = {
   directories: string[];
 };
 
-type ManifestRule = {
-  files: readonly string[];
-  scan?: (name: string) => boolean;
-};
-
-const MANIFESTS: Record<string, ManifestRule> = {
-  apm: { files: ["apm.yml", "apm.lock.yaml"] },
-  bazel: { files: ["MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel"] },
-  bundler: { files: ["Gemfile", "Gemfile.lock"] },
-  cargo: { files: ["Cargo.toml", "Cargo.lock"] },
-  composer: { files: ["composer.json", "composer.lock"] },
-  conda: { files: ["environment.yml", "environment.yaml"] },
-  deno: { files: ["deno.json", "deno.jsonc", "deno.lock"] },
-  devcontainers: { files: ["devcontainer.json", ".devcontainer/devcontainer.json", ".devcontainer.json"] },
-  docker: {
-    files: ["Dockerfile", "dockerfile"],
-    scan: (name) => name.startsWith("Dockerfile.") || name.endsWith(".dockerfile"),
-  },
-  "docker-compose": { files: ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"] },
-  "dotnet-sdk": { files: ["global.json"] },
-  elm: { files: ["elm.json"] },
-  gitsubmodule: { files: [".gitmodules"] },
-  gomod: { files: ["go.mod", "go.sum"] },
-  gradle: { files: ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle/libs.versions.toml"] },
-  helm: { files: ["Chart.yaml", "Chart.yml"] },
-  julia: { files: ["Project.toml", "Manifest.toml"] },
-  maven: { files: ["pom.xml"] },
-  mix: { files: ["mix.exs", "mix.lock"] },
-  nix: { files: ["flake.nix", "flake.lock"] },
-  nuget: {
-    files: ["packages.config", "nuget.config", "Directory.Packages.props"],
-    scan: (name) => name.endsWith(".csproj") || name.endsWith(".fsproj") || name.endsWith(".vbproj"),
-  },
-  opentofu: {
-    files: ["terragrunt.hcl"],
-    scan: (name) => name.endsWith(".tf") || name.endsWith(".tofu"),
-  },
-  pip: {
-    files: ["pyproject.toml", "Pipfile", "Pipfile.lock", "poetry.lock", "setup.py", "setup.cfg"],
-    scan: (name) => name.endsWith(".txt"),
-  },
-  "pre-commit": { files: [".pre-commit-config.yaml"] },
-  pub: { files: ["pubspec.yaml", "pubspec.lock"] },
-  "rust-toolchain": { files: ["rust-toolchain", "rust-toolchain.toml"] },
-  sbt: { files: ["build.sbt"] },
-  swift: { files: ["Package.swift", "Package.resolved"] },
-  terraform: {
-    files: ["terragrunt.hcl"],
-    scan: (name) => name.endsWith(".tf"),
-  },
-  uv: { files: ["uv.lock", "pyproject.toml"] },
-  vcpkg: { files: ["vcpkg.json"] },
+const MANIFESTS: Record<string, readonly string[]> = {
+  apm: ["apm.yml", "apm.lock.yaml"],
+  bazel: ["MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel"],
+  bundler: ["Gemfile", "Gemfile.lock"],
+  cargo: ["Cargo.toml", "Cargo.lock"],
+  composer: ["composer.json", "composer.lock"],
+  conda: ["environment.yml", "environment.yaml"],
+  deno: ["deno.json", "deno.jsonc", "deno.lock"],
+  devcontainers: [
+    "devcontainer.json",
+    ".devcontainer.json",
+    ".devcontainer/devcontainer.json",
+    ".devcontainer/*/devcontainer.json",
+  ],
+  docker: ["Dockerfile", "dockerfile", "Dockerfile.*", "*.dockerfile"],
+  "docker-compose": ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"],
+  "dotnet-sdk": ["global.json"],
+  elm: ["elm.json"],
+  gitsubmodule: [".gitmodules"],
+  gomod: ["go.mod", "go.sum"],
+  gradle: ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle/libs.versions.toml"],
+  helm: ["Chart.yaml", "Chart.yml"],
+  julia: ["Project.toml", "Manifest.toml"],
+  maven: ["pom.xml"],
+  mix: ["mix.exs", "mix.lock"],
+  nix: ["flake.nix", "flake.lock"],
+  nuget: ["packages.config", "nuget.config", "Directory.Packages.props", "*.csproj", "*.fsproj", "*.vbproj"],
+  opentofu: ["terragrunt.hcl", "*.tf", "*.tofu"],
+  pip: ["pyproject.toml", "Pipfile", "Pipfile.lock", "poetry.lock", "setup.py", "setup.cfg", "*.txt"],
+  "pre-commit": [".pre-commit-config.yaml"],
+  pub: ["pubspec.yaml", "pubspec.lock"],
+  "rust-toolchain": ["rust-toolchain", "rust-toolchain.toml"],
+  sbt: ["build.sbt"],
+  swift: ["Package.swift", "Package.resolved"],
+  terraform: ["terragrunt.hcl", "*.tf"],
+  uv: ["uv.lock", "pyproject.toml"],
+  vcpkg: ["vcpkg.json"],
 };
 
 export function parseDependabotUpdates(yaml: string): DependabotUpdate[] {
@@ -152,11 +138,11 @@ function checkUpdateDirectory(root: string, ecosystem: string, directory: string
   if (ecosystem === "npm") return checkNpm(dir, directory);
   if (ecosystem === "bun") return checkBun(dir, directory);
   if (ecosystem === "github-actions") return checkGithubActions(dir, directory);
-  const rule = MANIFESTS[ecosystem];
-  if (!rule) {
+  const patterns = MANIFESTS[ecosystem];
+  if (!patterns) {
     return [finding(directory, ecosystem, "missing-manifest", `no manifest rule for package-ecosystem ${ecosystem}`)];
   }
-  if (!ruleMatches(dir, rule)) {
+  if (!hasAnyFile(dir, patterns)) {
     return [finding(directory, ecosystem, "missing-manifest", `no manifest for package-ecosystem ${ecosystem}`)];
   }
   return [];
@@ -206,18 +192,19 @@ function checkBun(dir: string, directory: string): Finding[] {
 }
 
 function checkGithubActions(dir: string, directory: string): Finding[] {
-  const names = listNames(join(dir, ".github", "workflows"));
-  const workflows = names.filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"));
-  if (workflows.length === 0) {
-    return [finding(directory, "github-actions", "missing-manifest", "no workflow file under .github/workflows")];
-  }
-  return [];
+  if (hasAnyFile(dir, GITHUB_ACTIONS_FILES)) return [];
+  return [
+    finding(
+      directory,
+      "github-actions",
+      "missing-manifest",
+      "no workflow file under .github/workflows and no action.yml or action.yaml",
+    ),
+  ];
 }
 
-function ruleMatches(dir: string, rule: ManifestRule): boolean {
-  if (rule.files.some((file) => isFile(join(dir, file)))) return true;
-  if (!rule.scan) return false;
-  return listNames(dir).some(rule.scan);
+function hasAnyFile(dir: string, patterns: readonly string[]): boolean {
+  return patterns.some((pattern) => !new Bun.Glob(pattern).scanSync({ cwd: dir, dot: true }).next().done);
 }
 
 function present(dir: string, names: readonly string[]): string[] {
@@ -230,11 +217,6 @@ function directoryPath(root: string, directory: string): string | null {
   const parts = relative.split("/");
   if (parts.some((part) => part === "" || part === "." || part === "..")) return null;
   return join(root, relative);
-}
-
-function listNames(path: string): string[] {
-  if (!isDir(path)) return [];
-  return readdirSync(path);
 }
 
 function isFile(path: string): boolean {

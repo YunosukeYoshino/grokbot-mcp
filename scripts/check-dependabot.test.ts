@@ -142,7 +142,7 @@ updates:
         directory: "/actions",
         ecosystem: "github-actions",
         rule: "missing-manifest",
-        detail: "no workflow file under .github/workflows",
+        detail: "no workflow file under .github/workflows and no action.yml or action.yaml",
       },
       {
         directory: "/rust",
@@ -244,6 +244,24 @@ updates:
         detail: "no directory matches the pattern",
       },
     ]);
+  });
+
+  test("passes devcontainers when only a named configuration exists", () => {
+    const root = tree({
+      ".devcontainer/api/devcontainer.json": "{}\n",
+      ".github/dependabot.yml": config("devcontainers"),
+    });
+    expect(checkDependabot(root, read(root))).toEqual([]);
+  });
+
+  test("passes github-actions when the directory has action.yml or action.yaml and no workflows", () => {
+    for (const action of ["action.yml", "action.yaml"]) {
+      const root = tree({
+        [action]: "name: demo\n",
+        ".github/dependabot.yml": config("github-actions"),
+      });
+      expect(checkDependabot(root, read(root))).toEqual([]);
+    }
   });
 
   test("passes cargo when Cargo.toml is in the directory", () => {
