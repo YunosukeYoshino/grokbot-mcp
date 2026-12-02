@@ -142,7 +142,7 @@ updates:
         directory: "/actions",
         ecosystem: "github-actions",
         rule: "missing-manifest",
-        detail: "no workflow file under .github/workflows and no action.yml or action.yaml",
+        detail: "no .yml or .yaml file in the directory",
       },
       {
         directory: "/rust",
@@ -333,6 +333,66 @@ updates:
       const root = tree({ [file]: "x\n", ".github/dependabot.yml": config(ecosystem) });
       expect(checkDependabot(root, read(root))).toEqual([]);
     }
+  });
+
+  test("expands ? and character classes in directories like dependabot-core", () => {
+    const root = tree({
+      "apps/a/package.json": "{}\n",
+      "apps/a/package-lock.json": "{}\n",
+      "apps/b/package.json": "{}\n",
+      "apps/b/bun.lock": "{}\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/apps/?", "/apps/[b]"]
+`,
+    });
+    const mismatch = {
+      directory: "/apps/b",
+      ecosystem: "npm",
+      rule: "lockfile-mismatch",
+      detail:
+        "bun.lock is present but package-ecosystem is npm, and no package-lock.json, yarn.lock, or pnpm-lock.yaml is present",
+    };
+    expect(checkDependabot(root, read(root))).toEqual([mismatch, mismatch]);
+  });
+
+  test("expands directories globs into hidden directories", () => {
+    const root = tree({
+      "apps/a/package.json": "{}\n",
+      "apps/a/package-lock.json": "{}\n",
+      "apps/.hidden/package.json": "{}\n",
+      "apps/.hidden/bun.lock": "{}\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/apps/*"]
+`,
+    });
+    expect(checkDependabot(root, read(root)).map((item) => item.directory)).toEqual(["/apps/.hidden"]);
+  });
+
+  test("reads YAML files in a non-root github-actions directory, not its .github/workflows", () => {
+    const root = tree({
+      ".github/actions/setup/action.yml": "name: setup\n",
+      "nested/.github/workflows/ci.yml": "name: CI\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/.github/actions/setup", "/nested"]
+`,
+    });
+    expect(checkDependabot(root, read(root))).toEqual([
+      {
+        directory: "/nested",
+        ecosystem: "github-actions",
+        rule: "missing-manifest",
+        detail: "no .yml or .yaml file in the directory",
+      },
+    ]);
   });
 
   test("passes cargo when Cargo.toml is in the directory", () => {

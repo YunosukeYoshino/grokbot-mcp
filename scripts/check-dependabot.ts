@@ -3,12 +3,13 @@ import { join } from "node:path";
 
 const NPM_LOCKS = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"] as const;
 const BUN_LOCKS = ["bun.lock", "bun.lockb"] as const;
-const GITHUB_ACTIONS_FILES = [
+const GITHUB_ACTIONS_ROOT_FILES = [
   ".github/workflows/*.yml",
   ".github/workflows/*.yaml",
   "action.yml",
   "action.yaml",
 ] as const;
+const GITHUB_ACTIONS_DIRECTORY_FILES = ["*.yml", "*.yaml"] as const;
 
 type FindingRule = "missing-manifest" | "lockfile-mismatch";
 
@@ -88,11 +89,15 @@ export function checkDependabot(root: string, yaml: string): Finding[] {
   return parseDependabotUpdates(yaml).flatMap((update) => {
     if (update.directories.length === 0) return checkUpdateDirectory(root, update.ecosystem, update.directory ?? "");
     return update.directories.flatMap((entry) =>
-      entry.includes("*")
+      isGlob(entry)
         ? checkDirectoryGlob(root, update.ecosystem, entry)
         : checkUpdateDirectory(root, update.ecosystem, entry),
     );
   });
+}
+
+function isGlob(directory: string): boolean {
+  return directory.includes("*") || directory.includes("?") || (directory.includes("[") && directory.includes("]"));
 }
 
 function checkDirectoryGlob(root: string, ecosystem: string, pattern: string): Finding[] {
@@ -138,7 +143,7 @@ export function runCheck(root: string, configPath: string): { status: number; ou
 function expandDirectoryGlob(root: string, pattern: string): string[] {
   const relative = pattern.trim().replace(/^\/+/, "");
   if (relative.split("/").some((part) => part === "..")) return [];
-  return [...new Bun.Glob(relative).scanSync({ cwd: root, onlyFiles: false })]
+  return [...new Bun.Glob(relative).scanSync({ cwd: root, onlyFiles: false, dot: true })]
     .filter((match) => isDir(join(root, match)))
     .sort()
     .map((match) => `/${match}`);
@@ -154,7 +159,9 @@ function checkUpdateDirectory(root: string, ecosystem: string, directory: string
   }
   if (ecosystem === "npm") return checkNpm(dir, directory);
   if (ecosystem === "bun") return checkBun(dir, directory);
-  if (ecosystem === "github-actions") return checkGithubActions(dir, directory);
+  if (ecosystem === "github-actions") {
+    return dir === root ? checkGithubActionsRoot(dir, directory) : checkGithubActionsDirectory(dir, directory);
+  }
   const patterns = MANIFESTS[ecosystem];
   if (!patterns) {
     return [finding(directory, ecosystem, "missing-manifest", `no manifest rule for package-ecosystem ${ecosystem}`)];
@@ -208,8 +215,8 @@ function checkBun(dir: string, directory: string): Finding[] {
   return [finding(directory, "bun", "missing-manifest", "no bun.lock")];
 }
 
-function checkGithubActions(dir: string, directory: string): Finding[] {
-  if (hasAnyFile(dir, GITHUB_ACTIONS_FILES)) return [];
+function checkGithubActionsRoot(dir: string, directory: string): Finding[] {
+  if (hasAnyFile(dir, GITHUB_ACTIONS_ROOT_FILES)) return [];
   return [
     finding(
       directory,
@@ -218,6 +225,11 @@ function checkGithubActions(dir: string, directory: string): Finding[] {
       "no workflow file under .github/workflows and no action.yml or action.yaml",
     ),
   ];
+}
+
+function checkGithubActionsDirectory(dir: string, directory: string): Finding[] {
+  if (hasAnyFile(dir, GITHUB_ACTIONS_DIRECTORY_FILES)) return [];
+  return [finding(directory, "github-actions", "missing-manifest", "no .yml or .yaml file in the directory")];
 }
 
 function hasAnyFile(dir: string, patterns: readonly string[]): boolean {
