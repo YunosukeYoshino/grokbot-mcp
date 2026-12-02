@@ -3,7 +3,12 @@ import { join } from "node:path";
 
 const NPM_LOCKS = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"] as const;
 const BUN_LOCKS = ["bun.lock", "bun.lockb"] as const;
-const GITHUB_ACTIONS_FILES = [".github/workflows/*.yml", ".github/workflows/*.yaml", "action.yml", "action.yaml"] as const;
+const GITHUB_ACTIONS_FILES = [
+  ".github/workflows/*.yml",
+  ".github/workflows/*.yaml",
+  "action.yml",
+  "action.yaml",
+] as const;
 
 type FindingRule = "missing-manifest" | "lockfile-mismatch";
 
@@ -16,6 +21,7 @@ export type Finding = {
 
 export type DependabotUpdate = {
   ecosystem: string;
+  directory: string | null;
   directories: string[];
 };
 
@@ -64,12 +70,12 @@ export function parseDependabotUpdates(yaml: string): DependabotUpdate[] {
   return config.updates.filter(isRecord).flatMap((item) => {
     const ecosystem = item["package-ecosystem"];
     if (typeof ecosystem !== "string" || ecosystem === "") return [];
-    return [{ ecosystem, directories: [...stringList(item.directory), ...stringList(item.directories)] }];
+    const directory = typeof item.directory === "string" ? item.directory : null;
+    return [{ ecosystem, directory, directories: stringList(item.directories) }];
   });
 }
 
 function stringList(value: unknown): string[] {
-  if (typeof value === "string") return [value];
   if (Array.isArray(value)) return value.filter((entry): entry is string => typeof entry === "string");
   return [];
 }
@@ -79,24 +85,35 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function checkDependabot(root: string, yaml: string): Finding[] {
-  const findings: Finding[] = [];
-  for (const update of parseDependabotUpdates(yaml)) {
-    const directories = update.directories.length > 0 ? update.directories : [""];
-    for (const directory of directories) {
-      if (!directory.includes("*")) {
-        findings.push(...checkUpdateDirectory(root, update.ecosystem, directory));
-        continue;
-      }
-      const matches = expandDirectoryGlob(root, directory);
-      if (matches.length === 0) {
-        findings.push(finding(directory, update.ecosystem, "missing-manifest", "no directory matches the pattern"));
-      }
-      for (const match of matches) {
-        findings.push(...checkUpdateDirectory(root, update.ecosystem, match));
-      }
-    }
+  return parseDependabotUpdates(yaml).flatMap((update) => {
+    if (update.directories.length === 0) return checkUpdateDirectory(root, update.ecosystem, update.directory ?? "");
+    return update.directories.flatMap((entry) =>
+      entry.includes("*")
+        ? checkDirectoryGlob(root, update.ecosystem, entry)
+        : checkUpdateDirectory(root, update.ecosystem, entry),
+    );
+  });
+}
+
+function checkDirectoryGlob(root: string, ecosystem: string, pattern: string): Finding[] {
+  const matches = expandDirectoryGlob(root, pattern);
+  if (matches.length === 0) {
+    return [finding(pattern, ecosystem, "missing-manifest", "no directory matches the pattern")];
   }
-  return findings;
+  const results = matches.map((match) => checkUpdateDirectory(root, ecosystem, match));
+  const mismatches = results.flat().filter((item) => item.rule === "lockfile-mismatch");
+  if (results.every((result) => result.some((item) => item.rule === "missing-manifest"))) {
+    return [
+      finding(
+        pattern,
+        ecosystem,
+        "missing-manifest",
+        `no directory matching the pattern has a manifest for package-ecosystem ${ecosystem}`,
+      ),
+      ...mismatches,
+    ];
+  }
+  return mismatches;
 }
 
 export function runCheck(root: string, configPath: string): { status: number; output: string } {

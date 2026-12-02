@@ -26,8 +26,8 @@ updates:
       - dependencies
 `);
     expect(updates).toEqual([
-      { ecosystem: "npm", directories: ["/"] },
-      { ecosystem: "github-actions", directories: ["/"] },
+      { ecosystem: "npm", directory: "/", directories: [] },
+      { ecosystem: "github-actions", directory: "/", directories: [] },
     ]);
   });
 
@@ -40,7 +40,7 @@ updates:
       - /apps/a
       - "/apps/b"
 `);
-    expect(updates).toEqual([{ ecosystem: "npm", directories: ["/apps/a", "/apps/b"] }]);
+    expect(updates).toEqual([{ ecosystem: "npm", directory: null, directories: ["/apps/a", "/apps/b"] }]);
   });
 
   test("reads update items indented four spaces under updates", () => {
@@ -55,8 +55,8 @@ updates:
       directory: /rust
 `);
     expect(updates).toEqual([
-      { ecosystem: "npm", directories: ["/"] },
-      { ecosystem: "cargo", directories: ["/rust"] },
+      { ecosystem: "npm", directory: "/", directories: [] },
+      { ecosystem: "cargo", directory: "/rust", directories: [] },
     ]);
   });
 
@@ -67,7 +67,7 @@ updates:
   - directory: /web
     package-ecosystem: npm
 `);
-    expect(updates).toEqual([{ ecosystem: "npm", directories: ["/web"] }]);
+    expect(updates).toEqual([{ ecosystem: "npm", directory: "/web", directories: [] }]);
   });
 
   test("drops trailing comments from directory but keeps a quoted hash", () => {
@@ -80,8 +80,8 @@ updates:
     directory: "/a#b"
 `);
     expect(updates).toEqual([
-      { ecosystem: "npm", directories: ["/"] },
-      { ecosystem: "npm", directories: ["/a#b"] },
+      { ecosystem: "npm", directory: "/", directories: [] },
+      { ecosystem: "npm", directory: "/a#b", directories: [] },
     ]);
   });
 
@@ -92,7 +92,7 @@ updates:
   - package-ecosystem: npm
     directories: ["/apps/a", /apps/b]
 `);
-    expect(updates).toEqual([{ ecosystem: "npm", directories: ["/apps/a", "/apps/b"] }]);
+    expect(updates).toEqual([{ ecosystem: "npm", directory: null, directories: ["/apps/a", "/apps/b"] }]);
   });
 });
 
@@ -260,6 +260,77 @@ updates:
         [action]: "name: demo\n",
         ".github/dependabot.yml": config("github-actions"),
       });
+      expect(checkDependabot(root, read(root))).toEqual([]);
+    }
+  });
+
+  test("skips glob matches without a manifest when another match has one", () => {
+    const root = tree({
+      "apps/a/package.json": "{}\n",
+      "apps/a/package-lock.json": "{}\n",
+      "apps/docs/readme.txt": "no package manifest\n",
+      "packages/x/y/package.json": "{}\n",
+      "packages/x/y/package-lock.json": "{}\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories:
+      - "/apps/*"
+      - "/packages/**"
+`,
+    });
+    expect(checkDependabot(root, read(root))).toEqual([]);
+  });
+
+  test("fails a directories glob when no matched directory has a manifest", () => {
+    const root = tree({
+      "apps/docs/readme.txt": "no package manifest\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/apps/*"]
+`,
+    });
+    expect(checkDependabot(root, read(root))).toEqual([
+      {
+        directory: "/apps/*",
+        ecosystem: "npm",
+        rule: "missing-manifest",
+        detail: "no directory matching the pattern has a manifest for package-ecosystem npm",
+      },
+    ]);
+  });
+
+  test("does not expand a glob in directory, which Dependabot reads literally", () => {
+    const root = tree({
+      "apps/a/package.json": "{}\n",
+      "apps/a/package-lock.json": "{}\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: "/apps/*"
+`,
+    });
+    expect(checkDependabot(root, read(root))).toEqual([
+      {
+        directory: "/apps/*",
+        ecosystem: "npm",
+        rule: "missing-manifest",
+        detail: "directory does not exist",
+      },
+    ]);
+  });
+
+  test("passes docker, terraform, and nuget when only a wildcard manifest name matches", () => {
+    for (const [ecosystem, file] of [
+      ["docker", "Dockerfile.prod"],
+      ["terraform", "main.tf"],
+      ["nuget", "app.csproj"],
+    ]) {
+      const root = tree({ [file]: "x\n", ".github/dependabot.yml": config(ecosystem) });
       expect(checkDependabot(root, read(root))).toEqual([]);
     }
   });
