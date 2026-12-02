@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -431,6 +431,59 @@ updates:
     });
     expect(checkDependabot(root, read(root)).map((item) => [item.directory, item.rule])).toEqual([
       ["/", "lockfile-mismatch"],
+    ]);
+  });
+
+  test("normalizes a ./ segment so the root match is still checked", () => {
+    const root = tree({
+      "package.json": "{}\n",
+      "bun.lock": "{}\n",
+      "web/package.json": "{}\n",
+      "web/package-lock.json": "{}\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/./*"]
+`,
+    });
+    expect(checkDependabot(root, read(root)).map((item) => [item.directory, item.rule])).toEqual([
+      ["/", "lockfile-mismatch"],
+    ]);
+  });
+
+  test("expands brace alternatives inside a directories glob", () => {
+    const root = tree({
+      "apps/a/web/package.json": "{}\n",
+      "apps/a/web/package-lock.json": "{}\n",
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/apps/{a,b}/*"]
+`,
+    });
+    expect(checkDependabot(root, read(root))).toEqual([]);
+  });
+
+  test("does not follow a symlinked directory in a directories glob", () => {
+    const outside = tree({ "pkg/package.json": "{}\n", "pkg/package-lock.json": "{}\n" });
+    const root = tree({
+      ".github/dependabot.yml": `
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/link/*"]
+`,
+    });
+    symlinkSync(outside, join(root, "link"));
+    expect(checkDependabot(root, read(root))).toEqual([
+      {
+        directory: "/link/*",
+        ecosystem: "npm",
+        rule: "missing-manifest",
+        detail: "no directory matches the pattern",
+      },
     ]);
   });
 

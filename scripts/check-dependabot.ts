@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const NPM_LOCKS = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"] as const;
@@ -141,7 +141,10 @@ export function runCheck(root: string, configPath: string): { status: number; ou
 }
 
 function expandDirectoryGlob(root: string, pattern: string): string[] {
-  const segments = pattern.trim().split("/").filter((segment) => segment !== "");
+  const segments = pattern
+    .trim()
+    .split("/")
+    .filter((segment) => segment !== "" && segment !== ".");
   if (segments.includes("..")) return [];
   const matches = segments.reduce(
     (dirs, segment, index) =>
@@ -154,11 +157,15 @@ function expandDirectoryGlob(root: string, pattern: string): string[] {
 }
 
 function matchSegment(root: string, dir: string, segment: string): string[] {
-  if (!isGlob(segment)) return isDir(join(root, dir, segment)) ? [join(dir, segment)] : [];
+  if (!/[*?[{]/.test(segment)) return isRealDirectory(join(root, dir, segment)) ? [join(dir, segment)] : [];
   const glob = new Bun.Glob(segment);
   return [".", ...childDirectories(root, dir)]
     .filter((name) => glob.match(name))
     .map((name) => (name === "." ? dir : join(dir, name)));
+}
+
+function isRealDirectory(path: string): boolean {
+  return existsSync(path) && lstatSync(path).isDirectory();
 }
 
 function selfAndDescendants(root: string, dir: string): string[] {
