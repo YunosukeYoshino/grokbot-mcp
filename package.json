@@ -54,6 +54,6 @@
     }
   },
   "patchedDependencies": {
-    "@cloudflare/workers-oauth-provider@1.1.0": "patches/@cloudflare%2Fworkers-oauth-provider@1.1.0.patch"
+    "@cloudflare/workers-oauth-provider@1.4.0": "patches/@cloudflare%2Fworkers-oauth-provider@1.4.0.patch"
   }
 }

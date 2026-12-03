@@ -290,7 +290,6 @@ function createOAuthProvider(baseUrl: string, serveMcp: ServeMcp) {
       }
     },
     clientIdMetadataDocumentEnabled: true,
-    allowPlainPKCE: false,
     scopesSupported: [MCP_SCOPE],
     resourceMetadata: {
       resource,

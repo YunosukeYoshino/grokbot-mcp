@@ -427,7 +427,7 @@ describe("GitHub OAuth", () => {
       }),
     });
     expect(insecure.status).toBe(400);
-    expect(await insecure.text()).toContain("OAuth client redirects must use HTTPS or localhost");
+    expect(await insecure.text()).toContain("Redirect URI must use https, or http on a loopback host");
 
     const mismatch = await beginGitHubOAuth({ redirectUri: "https://attacker.test/callback" });
     expect(mismatch.consent.status).not.toBe(200);

@@ -18,6 +18,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "@cloudflare/workers-oauth-provider@1.4.0": "patches/@cloudflare%2Fworkers-oauth-provider@1.4.0.patch",
+  },
   "packages": {
     "@babel/code-frame": ["@babel/code-frame@8.0.6", "", { "dependencies": { "@babel/helper-validator-identifier": "^8.0.6", "js-tokens": "^10.0.0" } }, "sha512-uMHhvmDmwFiLuiozaoRYTZHqMFuu3fem/X9JY78lohAuLoh8LSGGC8JqUzo2cVuBsBxkjMZNk56CE7ock8Xxkw=="],
 
