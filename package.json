@@ -17,7 +17,7 @@
     "cf-typegen": "wrangler types --strict-vars=false"
   },
   "dependencies": {
-    "@cloudflare/workers-oauth-provider": "1.1.0",
+    "@cloudflare/workers-oauth-provider": "1.4.0",
     "@modelcontextprotocol/server": "2.0.0",
     "agents": "^0.24.0",
     "zod": "^4.6.5"
@@ -54,6 +54,6 @@
     }
   },
   "patchedDependencies": {
-    "@cloudflare/workers-oauth-provider@1.1.0": "patches/@cloudflare%2Fworkers-oauth-provider@1.1.0.patch"
+    "@cloudflare/workers-oauth-provider@1.4.0": "patches/@cloudflare%2Fworkers-oauth-provider@1.4.0.patch"
   }
 }
